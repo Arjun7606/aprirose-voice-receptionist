@@ -42,6 +42,8 @@ Microphone capture uses an AudioWorklet with 20 ms PCM packets, keeping audio of
 
 The client waits for Gemini's setup acknowledgement before enabling the call, handles cancellation during startup, clears queued playback on interruption and finalizes caller transcription as soon as its completion signal arrives.
 
+Readiness and voice-module loading have bounded waits. Starting a live call stops any local preview speech, and stale speech-recognition callbacks cannot restart an old call. Ending and restarting a call restores the current enquiry, meeting and recent conversation context; **New conversation** clears that context. Rate-limited calls show a specific retry message.
+
 ## Checks
 
 ```sh

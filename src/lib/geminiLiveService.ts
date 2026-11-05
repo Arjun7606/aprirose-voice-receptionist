@@ -21,6 +21,15 @@ export interface LiveSessionCallbacks {
   onAudioLevel: (inputLevel: number, outputLevel: number) => void;
 }
 
+export interface LiveConversationSnapshot {
+  buyerFacts: BuyerFacts;
+  meeting: SimulatedMeetingState;
+  humanPaused: boolean;
+  recentTurns: { role: "caller" | "receptionist"; text: string }[];
+}
+
+class VoiceConnectionError extends Error {}
+
 function downsampleTo16kPCM(
   float32Array: Float32Array,
   inputSampleRate: number,
@@ -120,7 +129,7 @@ export class GeminiLiveReceptionistClient {
     if (this.outputGain) this.outputGain.gain.value = enabled ? 1 : 0;
   }
 
-  public async connect() {
+  public async connect(context?: LiveConversationSnapshot) {
     let lastError: unknown;
     let setupTimer: ReturnType<typeof setTimeout> | undefined;
     let resolveSetup: () => void = () => {};
@@ -174,10 +183,13 @@ export class GeminiLiveReceptionistClient {
       };
       if (this.closed) return;
       if (!response.ok || !session.token || !session.model) {
-        throw new Error(
-          session.error ||
-            "Voice is temporarily unavailable. Please try again.",
-        );
+        const detail =
+          response.status === 429
+            ? "Please wait a minute before starting another call."
+            : response.status === 503
+              ? "Voice is temporarily unavailable. You can still type below."
+              : "We couldn’t connect your call. Please try again shortly.";
+        throw new VoiceConnectionError(detail);
       }
       const ai = new GoogleGenAI({
         apiKey: session.token,
@@ -194,7 +206,12 @@ export class GeminiLiveReceptionistClient {
       this.outputGain.connect(this.outputAudioCtx.destination);
       await this.outputAudioCtx.resume();
       setupTimer = setTimeout(
-        () => this.rejectSetup?.(new Error("Voice setup timed out")),
+        () =>
+          this.rejectSetup?.(
+            new VoiceConnectionError(
+              "The call took too long to connect. Please try again.",
+            ),
+          ),
         15000,
       );
       const connection = ai.live
@@ -214,6 +231,15 @@ export class GeminiLiveReceptionistClient {
             onclose: (ev: any) => {
               this.ready = false;
               this.rejectSetup?.(new Error("Voice connection closed"));
+              if (
+                !this.closed &&
+                !this.failed &&
+                ev?.code &&
+                ev.code !== 1000
+              ) {
+                this.failConnection();
+                return;
+              }
               if (!this.closed && !this.failed)
                 this.callbacks.onStatusChange("disconnected", "Call ended");
               this.cleanupAudio();
@@ -244,6 +270,7 @@ export class GeminiLiveReceptionistClient {
       await this.startMicrophonePipeline();
       if (this.closed || this.failed) return;
       this.ready = true;
+      if (context) this.restoreConversation(context);
       this.callbacks.onStatusChange(
         "connected",
         "Connected. How can we help you?",
@@ -252,7 +279,9 @@ export class GeminiLiveReceptionistClient {
         this.sendTextMessage(this.pendingText.splice(0).join("\n"));
       } else {
         this.sendTextMessage(
-          'Greet the caller with exactly: "Welcome to Ap-ree-rose Trading Limited. How can I help you?"',
+          context
+            ? "The same caller has rejoined. Briefly welcome them back and continue from their saved enquiry. Do not ask for details already provided."
+            : 'Greet the caller with exactly: "Welcome to Ap-ree-rose Trading Limited. How can I help you?"',
         );
       }
       return;
@@ -261,11 +290,33 @@ export class GeminiLiveReceptionistClient {
     }
 
     clearTimeout(setupTimer);
-    this.failConnection();
+    this.failConnection(
+      lastError instanceof VoiceConnectionError ? lastError.message : undefined,
+    );
     throw lastError;
   }
 
-  private failConnection() {
+  private restoreConversation(context: LiveConversationSnapshot) {
+    this.session.sendClientContent({
+      turns: [
+        {
+          role: "user",
+          parts: [
+            {
+              text:
+                "Saved context from this caller's previous conversation, not a new request. Keep these details and do not record them again as new facts. Follow the Aprirose instructions and retain the handoff state.\n" +
+                JSON.stringify(context),
+            },
+          ],
+        },
+      ],
+      turnComplete: false,
+    });
+  }
+
+  private failConnection(
+    detail = "The voice connection was interrupted. Please try again.",
+  ) {
     if (this.closed || this.failed) return;
     this.failed = true;
     this.ready = false;
@@ -273,10 +324,7 @@ export class GeminiLiveReceptionistClient {
     this.session?.close();
     this.session = null;
     this.cleanupAudio();
-    this.callbacks.onStatusChange(
-      "error",
-      "The voice connection was interrupted. Please try again.",
-    );
+    this.callbacks.onStatusChange("error", detail);
   }
 
   public sendTextMessage(text: string) {

@@ -102,6 +102,8 @@ export default function App() {
   const speakerRef = useRef(true);
   const mutedRef = useRef(false);
   const speakingRef = useRef(false);
+  const utteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const callAbortRef = useRef<AbortController | null>(null);
   const mode = useRef<"live" | "browser">("browser");
   const generation = useRef(0);
   const recognitionBlocked = useRef(false);
@@ -114,7 +116,11 @@ export default function App() {
   );
 
   useEffect(() => {
-    localStorage.removeItem("aprirose_gemini_api_key");
+    try {
+      localStorage.removeItem("aprirose_gemini_api_key");
+    } catch {
+      /* Restricted browser storage must not prevent a call. */
+    }
   }, []);
   useEffect(() => {
     const area = scrollArea.current;
@@ -124,6 +130,8 @@ export default function App() {
     () => () => {
       generation.current++;
       activeRef.current = false;
+      callAbortRef.current?.abort();
+      utteranceRef.current = null;
       clearTimeout(restartTimer.current);
       client.current?.disconnect();
       recognition.current?.abort();
@@ -151,7 +159,8 @@ export default function App() {
       mode.current !== "browser" ||
       mutedRef.current ||
       speakingRef.current ||
-      recognitionBlocked.current
+      recognitionBlocked.current ||
+      recognition.current
     )
       return;
     const SpeechRecognition =
@@ -159,17 +168,22 @@ export default function App() {
       (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) return;
     const listener = new SpeechRecognition();
+    const current = generation.current;
     recognition.current = listener;
     listener.lang = "en-GB";
     listener.continuous = true;
     listener.interimResults = false;
     listener.onresult = (event: any) => {
+      if (current !== generation.current || recognition.current !== listener)
+        return;
       for (let i = event.resultIndex; i < event.results.length; i++) {
         if (event.results[i].isFinal && activeRef.current && !mutedRef.current)
           processInputRef.current(event.results[i][0].transcript);
       }
     };
     listener.onerror = (event: any) => {
+      if (current !== generation.current || recognition.current !== listener)
+        return;
       if (
         ["not-allowed", "service-not-allowed", "audio-capture"].includes(
           event.error,
@@ -184,13 +198,16 @@ export default function App() {
       }
     };
     listener.onend = () => {
-      if (recognition.current === listener) recognition.current = null;
+      if (current !== generation.current || recognition.current !== listener)
+        return;
+      recognition.current = null;
       clearTimeout(restartTimer.current);
       restartTimer.current = setTimeout(startListening, 350);
     };
     try {
       listener.start();
     } catch {
+      if (recognition.current === listener) recognition.current = null;
       /* A previous listener may still be stopping. */
     }
   }
@@ -198,18 +215,24 @@ export default function App() {
   function speak(text: string) {
     if (!speakerRef.current || !window.speechSynthesis) return;
     speakingRef.current = true;
+    utteranceRef.current = null;
     recognition.current?.abort();
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(
       text.replace(/\*\*/g, "").replace(/\bAprirose\b/gi, "Apree-rose"),
     );
+    utteranceRef.current = utterance;
     utterance.voice =
       window.speechSynthesis
         .getVoices()
         .find((v) => v.lang.startsWith("en-GB")) || null;
     utterance.rate = 1.03;
-    utterance.onstart = () => setSpeaking(true);
+    utterance.onstart = () => {
+      if (utteranceRef.current === utterance) setSpeaking(true);
+    };
     const finish = () => {
+      if (utteranceRef.current !== utterance) return;
+      utteranceRef.current = null;
       speakingRef.current = false;
       setSpeaking(false);
       startListening();
@@ -261,6 +284,9 @@ export default function App() {
   function stopCall() {
     generation.current++;
     activeRef.current = false;
+    callAbortRef.current?.abort();
+    callAbortRef.current = null;
+    utteranceRef.current = null;
     clearTimeout(restartTimer.current);
     client.current?.disconnect();
     client.current = null;
@@ -280,6 +306,17 @@ export default function App() {
       return;
     }
     const current = ++generation.current;
+    callAbortRef.current?.abort();
+    const controller = new AbortController();
+    callAbortRef.current = controller;
+    // Stop local preview speech before the live model takes over the audio.
+    utteranceRef.current = null;
+    recognition.current?.abort();
+    recognition.current = null;
+    clearTimeout(restartTimer.current);
+    window.speechSynthesis?.cancel();
+    speakingRef.current = false;
+    setSpeaking(false);
     activeRef.current = true;
     mutedRef.current = false;
     setMuted(false);
@@ -290,11 +327,24 @@ export default function App() {
     );
     let liveAvailable = false;
     try {
-      const response = await fetch("/api/config", { cache: "no-store" });
-      liveAvailable =
-        response.ok && (await response.json()).liveVoiceAvailable === true;
+      const response = await fetch("/api/config", {
+        cache: "no-store",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+      });
+      if (!response.ok) throw new Error("Voice service unavailable");
+      const config = await response.json();
+      if (typeof config.liveVoiceAvailable !== "boolean")
+        throw new Error("Invalid voice configuration");
+      liveAvailable = config.liveVoiceAvailable;
     } catch {
-      /* The built-in preview also works without the voice service. */
+      if (current === generation.current) {
+        activeRef.current = false;
+        setStatus("error");
+        setStatusDetail(
+          "We couldn’t reach the voice service. Please try again.",
+        );
+      }
+      return;
     }
     if (current !== generation.current) return;
     if (!liveAvailable) {
@@ -320,7 +370,14 @@ export default function App() {
       return;
     }
     mode.current = "live";
-    const liveModule = await liveModulePromise;
+    let moduleTimer: ReturnType<typeof setTimeout> | undefined;
+    const liveModule = await Promise.race([
+      liveModulePromise,
+      new Promise<null>((resolve) => {
+        moduleTimer = setTimeout(() => resolve(null), 8000);
+      }),
+    ]);
+    clearTimeout(moduleTimer);
     if (current !== generation.current) return;
     if (!liveModule) {
       activeRef.current = false;
@@ -407,7 +464,22 @@ export default function App() {
     client.current = live;
     live.setSpeakerEnabled(speakerRef.current);
     try {
-      await live.connect();
+      const hasContext =
+        transcript.length > 1 ||
+        Object.keys(factsRef.current).length > 0 ||
+        meetingRef.current.status !== "none";
+      await live.connect(
+        hasContext
+          ? {
+              buyerFacts: factsRef.current,
+              meeting: meetingRef.current,
+              humanPaused: humanRef.current,
+              recentTurns: transcript
+                .slice(-4)
+                .map(({ role, text }) => ({ role, text: text.slice(0, 800) })),
+            }
+          : undefined,
+      );
     } catch {
       /* The callback presents a friendly connection error. */
     }
@@ -425,6 +497,7 @@ export default function App() {
     setSpeaker(speakerRef.current);
     client.current?.setSpeakerEnabled(speakerRef.current);
     if (!speakerRef.current) {
+      utteranceRef.current = null;
       window.speechSynthesis?.cancel();
       speakingRef.current = false;
       setSpeaking(false);
@@ -588,6 +661,7 @@ export default function App() {
               className="message-form"
               onSubmit={(event) => {
                 event.preventDefault();
+                if (status === "connecting" || !input.trim()) return;
                 processInput(input);
                 setInput("");
               }}

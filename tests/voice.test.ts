@@ -230,3 +230,18 @@ test("a tool-only enquiry turn requests a spoken continuation instead of leaving
   });
   assert.equal(f.sent[0].body.functionResponses[0].scheduling, "WHEN_IDLE");
 });
+
+test("a restarted call restores enquiry and handoff context without triggering an extra reply", () => {
+  const f = fixture();
+  const saved = {
+    buyerFacts: { company: "Example Plastics", quantity: "100 MT" },
+    meeting: { status: "collecting", date: "2030-01-08", validationNotes: [] },
+    humanPaused: true,
+    recentTurns: [{ role: "caller", text: "Please keep my enquiry details." }],
+  };
+  Reflect.get(f.client, "restoreConversation").call(f.client, saved);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].body.turnComplete, false);
+  const seed = f.sent[0].body.turns[0].parts[0].text;
+  assert.deepEqual(JSON.parse(seed.slice(seed.indexOf("\n") + 1)), saved);
+});
