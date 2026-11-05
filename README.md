@@ -1,21 +1,48 @@
-# Aprirose Trading Limited — AI Voice Receptionist & Live CRM
+# Aprirose voice receptionist
 
-Interactive AI Voice Receptionist and Real-Time Buyer Qualification Dashboard built for **Aprirose Trading Limited** (grounded in the 38-page Client Reference Knowledge Base, Snapshot `25 October 2026`, Source Revision `1529929`).
+A client demo for product enquiries, quotation requests and simulated sales meetings. The interface includes a call, a conversation transcript, an enquiry summary and the Aprirose knowledge base.
 
-## Features
-- **Dual Voice Engine**:
-  - **Gemini Multimodal Live API (`gemini-3.8-live`)**: Real-time bidirectional 16kHz/24kHz PCM audio streaming over WebSockets (`@google/genai` `ai.live.connect`) with live audio transcription and real-time function calling (`update_buyer_qualification`, `update_simulated_meeting`, `request_human_handoff`).
-  - **Instant Grounded Voice Mode**: Zero-config browser speech recognition + neural voice synthesis powered by the deterministic Aprirose Grounded NLU Engine.
-- **Live Buyer Qualification & Sales Lead Summary (25 CRM Fields)**:
-  - Automatically extracts Company, Country, Buyer Type, Material/Product, Application, Grade/MFI, Order Quantity, Monthly Volume (kept strictly independent from order quantity), Discharge Port, Payment Terms (`T/T`, `LC`, `DA`, `OA`), Shipping Terms (`CIF`, `CFR`, `FOB`), and Caller Contact details with verbatim caller evidence quotes.
-- **Simulated Meeting Booking Gate**:
-  - Timezone-aware demo booking (`Asia/Kolkata`, `Asia/Dubai`, `Europe/London`, `Africa/Nairobi`, etc.) with `IST` ambiguity detection (`India / Israel / Ireland`) and 4-point completion verification.
-- **Strict Factual Grounding & Source Audit**:
-  - Enforces Aprirose source boundaries: 2025 `US$62M` vs `US$63M` financial conflict disclosure, 2022 `70,000 MTS / US$79M` dated figures vs undated profile snapshot (`80,000 MT` polymer, `25,000 MT` chemical, `50` employees, `50+` countries, `US$100M` turnover), `PVC`/`PET` vs Polyurethane (`TDI` & `Polyol`) distinction, 6 authoritative public offices, and no-fax policy.
+## Local development
 
-## Quick Start
+```sh
+npm ci
+npm run build
+npm run dev:worker
+```
 
-```bash
-npm install
+In a second terminal:
+
+```sh
 npm run dev
 ```
+
+Open http://localhost:5173. Vite proxies `/api` to the local Worker on port 8787. To serve the production build and its API together, use `npx wrangler dev --port 5173` after building.
+
+For Gemini voice locally, copy `.dev.vars.example` to `.dev.vars` and set `GEMINI_API_KEY`. This file is ignored by Git. With no key, the demo uses browser speech recognition and synthesis where supported. Typed enquiries also work without a key. Microphone access requires localhost or HTTPS.
+
+## Cloudflare deployment
+
+```sh
+npm run deploy
+```
+
+This deploys the Vite build and Worker together as `aprirose-voice-demo` in the account selected in `wrangler.jsonc`.
+
+In the Cloudflare dashboard, open **Workers & Pages → aprirose-voice-demo → Settings → Variables and Secrets**. Add `GEMINI_API_KEY` with type **Secret**, then save and deploy. You can alternatively run `npx wrangler secret put GEMINI_API_KEY` and enter the value at the protected prompt. Never use a `VITE_` variable for this key.
+
+The client checks server readiness each time a call starts. Once the secret is configured, new calls use Gemini automatically. `GEMINI_MODEL` and `GEMINI_VOICE` are server-side non-secret settings in `wrangler.jsonc` (defaults: `gemini-3.8-live` / `Aoede`).
+
+The permanent key stays in the Worker. `/api/voice/session` issues single-use credentials with a 60-second connection window and a 15-minute lifetime, constrained to the server's model, voice, tools and Aprirose system instructions. Cross-origin browser requests are rejected, responses are not cached, and token creation has a per-IP burst limit. This is a public demo; configure Google API quotas appropriate to its audience before sharing widely.
+
+Quotations and meetings are demonstrations and require team confirmation. The knowledge data and assistant business rules are kept in `src/data/apriroseKnowledge.ts` and `src/lib/apriroseGroundedEngine.ts`.
+
+## Checks
+
+```sh
+npm test
+npm run build
+npm run check:worker
+npx wrangler deploy --dry-run
+```
+
+Run `npm run cf:types` after changing Worker bindings.

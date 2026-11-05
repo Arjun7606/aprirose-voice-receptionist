@@ -1,119 +1,26 @@
-import { GoogleGenAI, Modality, Type, FunctionDeclaration } from '@google/genai';
-import {
-  buildVoiceReceptionistSystemPrompt,
-  BuyerFacts,
-  SimulatedMeetingState,
-} from '../data/apriroseKnowledge';
+import { GoogleGenAI, Modality } from "@google/genai";
+import { BuyerFacts, SimulatedMeetingState } from "../data/apriroseKnowledge";
 
 export interface LiveSessionCallbacks {
-  onStatusChange: (status: 'disconnected' | 'connecting' | 'connected' | 'error', detail?: string) => void;
+  onStatusChange: (
+    status: "disconnected" | "connecting" | "connected" | "error",
+    detail?: string,
+  ) => void;
   onUserTranscript: (text: string, isFinal: boolean) => void;
   onAssistantTranscript: (text: string, isFinal: boolean) => void;
-  onFactsUpdated: (facts: Partial<BuyerFacts>, evidence?: Record<string, string>) => void;
+  onFactsUpdated: (
+    facts: Partial<BuyerFacts>,
+    evidence?: Record<string, string>,
+  ) => void;
   onMeetingUpdated: (meeting: Partial<SimulatedMeetingState>) => void;
   onHumanHandoff: (paused: boolean) => void;
   onAudioLevel: (inputLevel: number, outputLevel: number) => void;
 }
 
-const updateBuyerQualificationTool: FunctionDeclaration = {
-  name: 'update_buyer_qualification',
-  description:
-    'Record or update buyer qualification fields extracted from what the caller stated during the conversation. Keep order quantity and monthlyVolume separate. Never convert FCL containers into invented tonnage.',
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      company: { type: Type.STRING, description: 'Buyer company name' },
-      companyCountry: { type: Type.STRING, description: 'Country where the buyer company is based' },
-      buyerType: {
-        type: Type.STRING,
-        description: 'Buyer business activity/type (e.g., Manufacturer, Converter, Distributor / Trader, End User)',
-      },
-      contactName: { type: Type.STRING, description: 'Caller full name or first name' },
-      email: { type: Type.STRING, description: 'Caller email address' },
-      phone: { type: Type.STRING, description: 'Caller phone or WhatsApp number' },
-      material: {
-        type: Type.STRING,
-        description: 'Product or material family (e.g., PP Raffia, HDPE, LLDPE, LDPE, PVC, PET, Caustic Soda, Sodium Sulfate Anhydrous, TDI, Polyol)',
-      },
-      application: {
-        type: Type.STRING,
-        description: 'Intended application (e.g., Raffia, Injection, Film, Blow Moulding, Pipe, Rotomoulding, Bottle, Profiles)',
-      },
-      requestedGrade: { type: Type.STRING, description: 'Specific grade requested or discussed' },
-      mfi: { type: Type.STRING, description: 'Melt Flow Index (MFI) or IV/K-value specification' },
-      quantity: {
-        type: Type.STRING,
-        description: 'Order quantity with unit (e.g., 100 MT, 2 FCL, 500 KG). Independent from monthlyVolume.',
-      },
-      monthlyVolume: {
-        type: Type.STRING,
-        description: 'Regular monthly demand or consumption volume with unit',
-      },
-      dischargePort: {
-        type: Type.STRING,
-        description: 'Named destination discharge port (e.g., Mombasa, Tamatave, Lagos, Chittagong, Nhava Sheva)',
-      },
-      destinationCountry: { type: Type.STRING, description: 'Destination country for shipment' },
-      destinationCity: { type: Type.STRING, description: 'Destination city for shipment' },
-      shippingTermRequested: {
-        type: Type.STRING,
-        description: 'Incoterm / shipping term requested (e.g., CIF, CFR, FOB)',
-      },
-      paymentTermsRequested: {
-        type: Type.STRING,
-        description: 'Payment terms preference (e.g., T/T, LC, DA, OA)',
-      },
-      shipmentTiming: { type: Type.STRING, description: 'Requested shipment or delivery timing (never copy meeting time here)' },
-      preferredProducer: { type: Type.STRING, description: 'Preferred producer or brand (e.g., Sinopec, Borouge, Jinneng, SABIC)' },
-      preferredOrigin: { type: Type.STRING, description: 'Preferred country/region of origin' },
-      preferredContactMethod: { type: Type.STRING, description: 'Preferred contact channel (Email, WhatsApp, Phone)' },
-      technicalDocumentRequested: { type: Type.STRING, description: 'Requested technical documents (e.g., TDS, COA, MSDS)' },
-      equivalentGradeAcceptable: { type: Type.STRING, description: 'Whether equivalent grades are acceptable' },
-      evidenceQuote: { type: Type.STRING, description: 'Short verbatim quote from the caller supporting these facts' },
-    },
-  },
-};
-
-const updateSimulatedMeetingTool: FunctionDeclaration = {
-  name: 'update_simulated_meeting',
-  description:
-    'Update or confirm a simulated demo sales meeting. Only set status="demo_booked" when customer name, company name, email, phone, product requirement, future date, unambiguous clock time (with AM/PM), and valid timezone are all known.',
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      status: {
-        type: Type.STRING,
-        description: '"collecting", "demo_booked", or "cancelled"',
-      },
-      date: { type: Type.STRING, description: 'Meeting date' },
-      clockTime: { type: Type.STRING, description: 'Meeting clock time (e.g., 10:30)' },
-      amPm: { type: Type.STRING, description: '"AM", "PM", "resolved_24h", or "ambiguous"' },
-      timezone: {
-        type: Type.STRING,
-        description: 'IANA timezone (e.g., Asia/Kolkata, Europe/London, Asia/Dubai, Africa/Nairobi) or Ambiguous',
-      },
-      locationLabel: { type: Type.STRING, description: 'Joining city/country label' },
-    },
-    required: ['status'],
-  },
-};
-
-const requestHumanHandoffTool: FunctionDeclaration = {
-  name: 'request_human_handoff',
-  description: 'Pause or resume proactive qualification when the caller asks to speak to a human representative.',
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      paused: {
-        type: Type.BOOLEAN,
-        description: 'True when caller asks for a human; false when caller explicitly asks to resume qualification.',
-      },
-    },
-    required: ['paused'],
-  },
-};
-
-function downsampleTo16kPCM(float32Array: Float32Array, inputSampleRate: number): ArrayBuffer {
+function downsampleTo16kPCM(
+  float32Array: Float32Array,
+  inputSampleRate: number,
+): ArrayBuffer {
   if (inputSampleRate === 16000) {
     const buffer = new ArrayBuffer(float32Array.length * 2);
     const view = new DataView(buffer);
@@ -139,7 +46,7 @@ function downsampleTo16kPCM(float32Array: Float32Array, inputSampleRate: number)
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  let binary = '';
+  let binary = "";
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
@@ -166,6 +73,11 @@ export class GeminiLiveReceptionistClient {
   private activeSources: AudioBufferSourceNode[] = [];
   private callbacks: LiveSessionCallbacks;
   private isMuted = false;
+  private closed = false;
+  private failed = false;
+  private speakerEnabled = true;
+  private outputGain: GainNode | null = null;
+  private userTranscript = "";
 
   constructor(callbacks: LiveSessionCallbacks) {
     this.callbacks = callbacks;
@@ -175,19 +87,21 @@ export class GeminiLiveReceptionistClient {
     this.isMuted = muted;
   }
 
-  public async connect(apiKey: string, preferredModel = 'gemini-3.8-live', voiceName = 'Aoede') {
-    const candidateModels = Array.from(
-      new Set([
-        preferredModel,
-        'gemini-2.5-flash-native-audio-preview-12-2025',
-        'gemini-3.1-flash-live-preview',
-        'gemini-3.8-live',
-      ])
-    );
+  public setSpeakerEnabled(enabled: boolean) {
+    this.speakerEnabled = enabled;
+    if (this.outputGain) this.outputGain.gain.value = enabled ? 1 : 0;
+  }
 
+  public async connect() {
+    let lastError: unknown;
+    // The permanent API key stays in the Worker. This client only receives a
+    // single-use session credential, constrained to Aprirose's server config.
     // 1. Request microphone permission first so browser audio is ready immediately
     try {
-      this.callbacks.onStatusChange('connecting', 'Requesting microphone access...');
+      this.callbacks.onStatusChange(
+        "connecting",
+        "Requesting microphone access...",
+      );
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
@@ -196,91 +110,99 @@ export class GeminiLiveReceptionistClient {
           autoGainControl: true,
         },
       });
+      if (this.closed) {
+        this.cleanupAudio();
+        return;
+      }
     } catch (micErr: any) {
       this.callbacks.onStatusChange(
-        'error',
-        `Microphone access denied: ${micErr?.message || 'Please allow microphone access in your browser.'}`
+        "error",
+        "Please allow microphone access, or type your message below.",
       );
       throw micErr;
     }
 
-    const ai = new GoogleGenAI({ apiKey });
-    let lastError: any = null;
-
-    for (const modelName of candidateModels) {
-      try {
-        this.callbacks.onStatusChange('connecting', `Connecting to Gemini Live (${modelName})...`);
-
-        const config: any = {
-          responseModalities: [Modality.AUDIO],
-          systemInstruction: {
-            parts: [{ text: buildVoiceReceptionistSystemPrompt() }],
-          },
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName,
-              },
-            },
-          },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          tools: [
-            {
-              functionDeclarations: [
-                updateBuyerQualificationTool,
-                updateSimulatedMeetingTool,
-                requestHumanHandoffTool,
-              ],
-            },
-          ],
-        };
-
-        this.outputAudioCtx = new AudioContext({ sampleRate: 24000 });
-        if (this.outputAudioCtx.state === 'suspended') {
-          await this.outputAudioCtx.resume();
-        }
-        this.nextPlayTime = this.outputAudioCtx.currentTime;
-
-        this.session = await ai.live.connect({
-          model: modelName,
-          config,
-          callbacks: {
-            onopen: () => {
-              this.callbacks.onStatusChange('connected', `Live Voice Call Active (${modelName})`);
-            },
-            onmessage: (message: any) => {
-              this.handleServerMessage(message);
-            },
-            onerror: (err: any) => {
-              console.error('Gemini Live error:', err);
-              this.callbacks.onStatusChange('error', err?.message || 'Live API WebSocket error');
-            },
-            onclose: (ev: any) => {
-              this.callbacks.onStatusChange('disconnected', ev?.reason || 'Call ended');
-              this.cleanupAudio();
-            },
-          },
-        });
-
-        await this.startMicrophonePipeline();
-
-        // Trigger initial spoken greeting from the receptionist
-        this.sendTextMessage(
-          'A caller just connected to the Aprirose Trading Limited voice receptionist line. Remember to pronounce Aprirose clearly as "Ap-ree-rose" (three syllables: Ap-ree-rose, never Aprose). Greet them warmly in 2 sentences and ask how you can help them today.'
+    try {
+      this.callbacks.onStatusChange("connecting", "Connecting your call…");
+      const response = await fetch("/api/voice/session", { method: "POST" });
+      const session = (await response.json()) as {
+        token?: string;
+        model?: string;
+        error?: string;
+      };
+      if (this.closed) return;
+      if (!response.ok || !session.token || !session.model) {
+        throw new Error(
+          session.error ||
+            "Voice is temporarily unavailable. Please try again.",
         );
-        return;
-      } catch (err: any) {
-        console.warn(`Model ${modelName} failed to connect, trying next fallback if available...`, err);
-        lastError = err;
       }
+      const ai = new GoogleGenAI({
+        apiKey: session.token,
+        httpOptions: { apiVersion: "v1alpha" },
+      });
+      const modelName = session.model;
+      const config = { responseModalities: [Modality.AUDIO] };
+      this.outputAudioCtx = new AudioContext({ sampleRate: 24000 });
+      this.outputGain = this.outputAudioCtx.createGain();
+      this.outputGain.gain.value = this.speakerEnabled ? 1 : 0;
+      this.outputGain.connect(this.outputAudioCtx.destination);
+      await this.outputAudioCtx.resume();
+      this.session = await ai.live.connect({
+        model: modelName,
+        config,
+        callbacks: {
+          onopen: () => {
+            if (!this.closed)
+              this.callbacks.onStatusChange(
+                "connected",
+                "Connected. How can we help you?",
+              );
+          },
+          onmessage: (message: any) => {
+            if (!this.closed) this.handleServerMessage(message);
+          },
+          onerror: (err: any) => {
+            this.failed = true;
+            if (!this.closed)
+              this.callbacks.onStatusChange(
+                "error",
+                "The voice connection was interrupted. Please try again.",
+              );
+            this.cleanupAudio();
+          },
+          onclose: (ev: any) => {
+            if (!this.closed && !this.failed)
+              this.callbacks.onStatusChange("disconnected", "Call ended");
+            this.cleanupAudio();
+          },
+        },
+      });
+
+      if (this.closed || this.failed) {
+        this.session.close();
+        this.session = null;
+        this.cleanupAudio();
+        return;
+      }
+
+      await this.startMicrophonePipeline();
+
+      // Trigger initial spoken greeting from the receptionist
+      this.sendTextMessage(
+        'A caller just connected to the Aprirose Trading Limited voice receptionist line. Remember to pronounce Aprirose clearly as "Ap-ree-rose" (three syllables: Ap-ree-rose, never Aprose). Greet them warmly in 2 sentences and ask how you can help them today.',
+      );
+      return;
+    } catch (err) {
+      lastError = err;
     }
 
     this.cleanupAudio();
-    this.callbacks.onStatusChange(
-      'error',
-      lastError?.message || 'Could not connect to Gemini Live API. Please check your API key.'
-    );
+    if (!this.closed)
+      this.callbacks.onStatusChange(
+        "error",
+        "We couldn’t connect your call. Please try again shortly.",
+      );
     throw lastError;
   }
 
@@ -291,11 +213,11 @@ export class GeminiLiveReceptionistClient {
     } catch {
       try {
         this.session.sendClientContent({
-          turns: [{ role: 'user', parts: [{ text }] }],
+          turns: [{ role: "user", parts: [{ text }] }],
           turnComplete: true,
         });
       } catch (e) {
-        console.error('Failed to send text to Live session:', e);
+        console.error("Failed to send text to Live session:", e);
       }
     }
   }
@@ -308,15 +230,23 @@ export class GeminiLiveReceptionistClient {
     }
 
     if (content?.inputTranscription?.text) {
-      this.callbacks.onUserTranscript(content.inputTranscription.text, Boolean(content.turnComplete));
+      this.userTranscript += content.inputTranscription.text;
+      this.callbacks.onUserTranscript(this.userTranscript, false);
     }
 
     if (content?.outputTranscription?.text) {
       const normalizedTranscript = content.outputTranscription.text.replace(
         /\bAp-?ree-?rose\b/gi,
-        'Aprirose'
+        "Aprirose",
       );
-      this.callbacks.onAssistantTranscript(normalizedTranscript, Boolean(content.turnComplete));
+      this.callbacks.onAssistantTranscript(normalizedTranscript, false);
+    }
+
+    if (content?.turnComplete || content?.interrupted) {
+      if (this.userTranscript)
+        this.callbacks.onUserTranscript(this.userTranscript, true);
+      this.userTranscript = "";
+      this.callbacks.onAssistantTranscript("", true);
     }
 
     if (content?.modelTurn?.parts) {
@@ -331,12 +261,12 @@ export class GeminiLiveReceptionistClient {
       const functionResponses: any[] = [];
       for (const fc of message.toolCall.functionCalls) {
         const args = (fc.args || {}) as Record<string, any>;
-        if (fc.name === 'update_buyer_qualification') {
+        if (fc.name === "update_buyer_qualification") {
           const { evidenceQuote, ...factFields } = args;
           const cleanFacts: Partial<BuyerFacts> = {};
           const evidenceMap: Record<string, string> = {};
           for (const [k, v] of Object.entries(factFields)) {
-            if (typeof v === 'string' && v.trim()) {
+            if (typeof v === "string" && v.trim()) {
               (cleanFacts as any)[k] = v.trim();
               if (evidenceQuote) evidenceMap[k] = evidenceQuote;
             }
@@ -345,19 +275,24 @@ export class GeminiLiveReceptionistClient {
           functionResponses.push({
             name: fc.name,
             id: fc.id,
-            response: { result: 'Buyer qualification fields updated in live CRM.' },
+            response: {
+              result: "Buyer qualification fields updated in live CRM.",
+            },
           });
-        } else if (fc.name === 'update_simulated_meeting') {
+        } else if (fc.name === "update_simulated_meeting") {
           this.callbacks.onMeetingUpdated({
-            status: args.status || 'collecting',
+            status: args.status || "collecting",
             date: args.date,
             clockTime: args.clockTime,
             amPm: args.amPm,
             timezone: args.timezone,
             locationLabel: args.locationLabel,
             confirmedAt:
-              args.status === 'demo_booked'
-                ? new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              args.status === "demo_booked"
+                ? new Date().toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })
                 : undefined,
           });
           functionResponses.push({
@@ -367,12 +302,14 @@ export class GeminiLiveReceptionistClient {
               result: `Simulated meeting state updated to ${args.status}. Remember: label as DEMO/SIMULATED booking only.`,
             },
           });
-        } else if (fc.name === 'request_human_handoff') {
+        } else if (fc.name === "request_human_handoff") {
           this.callbacks.onHumanHandoff(Boolean(args.paused));
           functionResponses.push({
             name: fc.name,
             id: fc.id,
-            response: { result: `Human handoff state set to paused=${Boolean(args.paused)}.` },
+            response: {
+              result: `Human handoff state set to paused=${Boolean(args.paused)}.`,
+            },
           });
         }
       }
@@ -388,7 +325,7 @@ export class GeminiLiveReceptionistClient {
 
     // Use native hardware AudioContext sample rate and downsample cleanly to 16kHz PCM
     this.inputAudioCtx = new AudioContext();
-    if (this.inputAudioCtx.state === 'suspended') {
+    if (this.inputAudioCtx.state === "suspended") {
       await this.inputAudioCtx.resume();
     }
     const nativeRate = this.inputAudioCtx.sampleRate;
@@ -415,7 +352,7 @@ export class GeminiLiveReceptionistClient {
         this.session.sendRealtimeInput({
           audio: {
             data: base64Audio,
-            mimeType: 'audio/pcm;rate=16000',
+            mimeType: "audio/pcm;rate=16000",
           },
         });
       } catch {
@@ -436,15 +373,22 @@ export class GeminiLiveReceptionistClient {
       float32[i] = int16[i] / 32768.0;
       sum += float32[i] * float32[i];
     }
-    const outLevel = Math.min(1, Math.sqrt(sum / Math.max(1, float32.length)) * 3.5);
+    const outLevel = Math.min(
+      1,
+      Math.sqrt(sum / Math.max(1, float32.length)) * 3.5,
+    );
     this.callbacks.onAudioLevel(0, outLevel);
 
-    const audioBuffer = this.outputAudioCtx.createBuffer(1, float32.length, 24000);
+    const audioBuffer = this.outputAudioCtx.createBuffer(
+      1,
+      float32.length,
+      24000,
+    );
     audioBuffer.copyToChannel(float32, 0);
 
     const sourceNode = this.outputAudioCtx.createBufferSource();
     sourceNode.buffer = audioBuffer;
-    sourceNode.connect(this.outputAudioCtx.destination);
+    sourceNode.connect(this.outputGain || this.outputAudioCtx.destination);
 
     const now = this.outputAudioCtx.currentTime;
     const startAt = Math.max(now, this.nextPlayTime);
@@ -485,6 +429,7 @@ export class GeminiLiveReceptionistClient {
       this.outputAudioCtx.close().catch(() => {});
       this.outputAudioCtx = null;
     }
+    this.outputGain = null;
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach((t) => t.stop());
       this.mediaStream = null;
@@ -492,6 +437,7 @@ export class GeminiLiveReceptionistClient {
   }
 
   public disconnect() {
+    this.closed = true;
     if (this.session) {
       try {
         this.session.close();
@@ -501,6 +447,6 @@ export class GeminiLiveReceptionistClient {
       this.session = null;
     }
     this.cleanupAudio();
-    this.callbacks.onStatusChange('disconnected', 'Call ended');
+    this.callbacks.onStatusChange("disconnected", "Call ended");
   }
 }
