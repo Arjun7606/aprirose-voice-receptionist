@@ -285,6 +285,9 @@ export default function App() {
     setMuted(false);
     setStatus("connecting");
     setStatusDetail("Connecting your call…");
+    const liveModulePromise = import("./lib/geminiLiveService").catch(
+      () => null,
+    );
     let liveAvailable = false;
     try {
       const response = await fetch("/api/config", { cache: "no-store" });
@@ -317,9 +320,17 @@ export default function App() {
       return;
     }
     mode.current = "live";
-    const { GeminiLiveReceptionistClient } =
-      await import("./lib/geminiLiveService");
+    const liveModule = await liveModulePromise;
     if (current !== generation.current) return;
+    if (!liveModule) {
+      activeRef.current = false;
+      setStatus("error");
+      setStatusDetail(
+        "We couldn’t load the voice service. Please refresh and try again.",
+      );
+      return;
+    }
+    const { GeminiLiveReceptionistClient } = liveModule;
     const live = new GeminiLiveReceptionistClient({
       onStatusChange: (next, detail) => {
         if (current !== generation.current) return;

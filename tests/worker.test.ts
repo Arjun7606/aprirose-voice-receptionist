@@ -79,6 +79,8 @@ test("session credentials are single-use, short-lived and locked to server-owned
     assert.match(JSON.stringify(body), /gemini-3.8-live/);
     assert.match(JSON.stringify(body), /Aprirose/);
     assert.match(JSON.stringify(body), /update_buyer_qualification/);
+    assert.match(JSON.stringify(body), /NON_BLOCKING/);
+    assert.match(JSON.stringify(body), /silenceDurationMs/);
     assert.doesNotMatch(JSON.stringify(body), /malicious-model/);
     return Response.json({ name: "auth_tokens/single-use-test" });
   };

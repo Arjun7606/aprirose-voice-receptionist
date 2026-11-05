@@ -36,6 +36,12 @@ The permanent key stays in the Worker. `/api/voice/session` issues single-use cr
 
 Quotations and meetings are demonstrations and require team confirmation. The knowledge data and assistant business rules are kept in `src/data/apriroseKnowledge.ts` and `src/lib/apriroseGroundedEngine.ts`.
 
+## Voice responsiveness
+
+Microphone capture uses an AudioWorklet with 20 ms PCM packets, keeping audio off the page's rendering thread. Older browsers use a smaller ScriptProcessor buffer. Server voice activity detection allows 500 ms of silence before ending a spoken turn. Typed input and the initial greeting explicitly complete their turns. Enquiry capture runs asynchronously. Its acknowledgement stays silent when the assistant is already answering, and requests a continuation when a tool-only turn still needs a spoken reply. Meeting confirmation and handoff remain blocking operations.
+
+The client waits for Gemini's setup acknowledgement before enabling the call, handles cancellation during startup, clears queued playback on interruption and finalizes caller transcription as soon as its completion signal arrives.
+
 ## Checks
 
 ```sh

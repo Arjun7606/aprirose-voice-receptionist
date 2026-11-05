@@ -1,5 +1,8 @@
 import {
   Modality,
+  Behavior,
+  EndSensitivity,
+  StartSensitivity,
   Type,
   type FunctionDeclaration,
   type LiveConnectConfig,
@@ -8,6 +11,7 @@ import { buildVoiceReceptionistSystemPrompt } from "../src/data/apriroseKnowledg
 
 const updateBuyerQualificationTool: FunctionDeclaration = {
   name: "update_buyer_qualification",
+  behavior: Behavior.NON_BLOCKING,
   description:
     "Record or update buyer qualification fields extracted from what the caller stated during the conversation. Keep order quantity and monthlyVolume separate. Never convert FCL containers into invented tonnage.",
   parameters: {
@@ -106,6 +110,10 @@ const updateBuyerQualificationTool: FunctionDeclaration = {
         type: Type.STRING,
         description: "Whether equivalent grades are acceptable",
       },
+      specialRequirements: {
+        type: Type.STRING,
+        description: "Additional requirements explicitly stated by the caller",
+      },
       evidenceQuote: {
         type: Type.STRING,
         description:
@@ -117,6 +125,7 @@ const updateBuyerQualificationTool: FunctionDeclaration = {
 
 const updateSimulatedMeetingTool: FunctionDeclaration = {
   name: "update_simulated_meeting",
+  behavior: Behavior.BLOCKING,
   description:
     'Update or confirm a simulated demo sales meeting. Only set status="demo_booked" when customer name, company name, email, phone, product requirement, future date, unambiguous clock time (with AM/PM), and valid timezone are all known.',
   parameters: {
@@ -151,6 +160,7 @@ const updateSimulatedMeetingTool: FunctionDeclaration = {
 
 const requestHumanHandoffTool: FunctionDeclaration = {
   name: "request_human_handoff",
+  behavior: Behavior.BLOCKING,
   description:
     "Pause or resume proactive qualification when the caller asks to speak to a human representative.",
   parameters: {
@@ -174,6 +184,15 @@ export function liveConfig(voice: string): LiveConnectConfig {
     },
     speechConfig: {
       voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+    },
+    realtimeInputConfig: {
+      automaticActivityDetection: {
+        disabled: false,
+        startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+        endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+        prefixPaddingMs: 100,
+        silenceDurationMs: 500,
+      },
     },
     inputAudioTranscription: {},
     outputAudioTranscription: {},

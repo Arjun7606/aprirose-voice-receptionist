@@ -1,4 +1,8 @@
-import { GoogleGenAI, Modality } from "@google/genai";
+import {
+  GoogleGenAI,
+  Modality,
+  FunctionResponseScheduling,
+} from "@google/genai";
 import { BuyerFacts, SimulatedMeetingState } from "../data/apriroseKnowledge";
 
 export interface LiveSessionCallbacks {
@@ -68,7 +72,18 @@ export class GeminiLiveReceptionistClient {
   private inputAudioCtx: AudioContext | null = null;
   private outputAudioCtx: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
-  private processorNode: ScriptProcessorNode | null = null;
+  private processorNode: ScriptProcessorNode | AudioWorkletNode | null = null;
+  private inputSource: MediaStreamAudioSourceNode | null = null;
+  private inputSink: GainNode | null = null;
+  private abortController = new AbortController();
+  private rejectSetup: ((reason: Error) => void) | null = null;
+  private ready = false;
+  private pendingText: string[] = [];
+  private skipInputFlush = false;
+  private lastLevelAt = 0;
+  private inputLevel = 0;
+  private outputLevel = 0;
+  private assistantHasSpoken = false;
   private nextPlayTime = 0;
   private activeSources: AudioBufferSourceNode[] = [];
   private callbacks: LiveSessionCallbacks;
@@ -85,6 +100,19 @@ export class GeminiLiveReceptionistClient {
 
   public setMuted(muted: boolean) {
     this.isMuted = muted;
+    this.mediaStream?.getAudioTracks().forEach((track) => {
+      track.enabled = !muted;
+    });
+    if (muted) {
+      this.reportAudioLevel(0, undefined, true);
+      if (this.ready) {
+        try {
+          this.session?.sendRealtimeInput({ audioStreamEnd: true });
+        } catch {
+          this.failConnection();
+        }
+      }
+    }
   }
 
   public setSpeakerEnabled(enabled: boolean) {
@@ -94,6 +122,14 @@ export class GeminiLiveReceptionistClient {
 
   public async connect() {
     let lastError: unknown;
+    let setupTimer: ReturnType<typeof setTimeout> | undefined;
+    let resolveSetup: () => void = () => {};
+    const setupComplete = new Promise<void>((resolve, reject) => {
+      resolveSetup = resolve;
+      this.rejectSetup = reject;
+    });
+    // A close/error may arrive before connect() starts awaiting this promise.
+    void setupComplete.catch(() => {});
     // The permanent API key stays in the Worker. This client only receives a
     // single-use session credential, constrained to Aprirose's server config.
     // 1. Request microphone permission first so browser audio is ready immediately
@@ -124,7 +160,13 @@ export class GeminiLiveReceptionistClient {
 
     try {
       this.callbacks.onStatusChange("connecting", "Connecting your call…");
-      const response = await fetch("/api/voice/session", { method: "POST" });
+      const response = await fetch("/api/voice/session", {
+        method: "POST",
+        signal: AbortSignal.any([
+          this.abortController.signal,
+          AbortSignal.timeout(15000),
+        ]),
+      });
       const session = (await response.json()) as {
         token?: string;
         model?: string;
@@ -143,98 +185,147 @@ export class GeminiLiveReceptionistClient {
       });
       const modelName = session.model;
       const config = { responseModalities: [Modality.AUDIO] };
-      this.outputAudioCtx = new AudioContext({ sampleRate: 24000 });
+      this.outputAudioCtx = new AudioContext({
+        sampleRate: 24000,
+        latencyHint: "interactive",
+      });
       this.outputGain = this.outputAudioCtx.createGain();
       this.outputGain.gain.value = this.speakerEnabled ? 1 : 0;
       this.outputGain.connect(this.outputAudioCtx.destination);
       await this.outputAudioCtx.resume();
-      this.session = await ai.live.connect({
-        model: modelName,
-        config,
-        callbacks: {
-          onopen: () => {
-            if (!this.closed)
-              this.callbacks.onStatusChange(
-                "connected",
-                "Connected. How can we help you?",
-              );
+      setupTimer = setTimeout(
+        () => this.rejectSetup?.(new Error("Voice setup timed out")),
+        15000,
+      );
+      const connection = ai.live
+        .connect({
+          model: modelName,
+          config,
+          callbacks: {
+            onopen: () => {},
+            onmessage: (message: any) => {
+              if (this.closed || this.failed) return;
+              if (message.setupComplete) resolveSetup();
+              this.handleServerMessage(message);
+            },
+            onerror: (err: any) => {
+              this.failConnection();
+            },
+            onclose: (ev: any) => {
+              this.ready = false;
+              this.rejectSetup?.(new Error("Voice connection closed"));
+              if (!this.closed && !this.failed)
+                this.callbacks.onStatusChange("disconnected", "Call ended");
+              this.cleanupAudio();
+            },
           },
-          onmessage: (message: any) => {
-            if (!this.closed) this.handleServerMessage(message);
-          },
-          onerror: (err: any) => {
-            this.failed = true;
-            if (!this.closed)
-              this.callbacks.onStatusChange(
-                "error",
-                "The voice connection was interrupted. Please try again.",
-              );
-            this.cleanupAudio();
-          },
-          onclose: (ev: any) => {
-            if (!this.closed && !this.failed)
-              this.callbacks.onStatusChange("disconnected", "Call ended");
-            this.cleanupAudio();
-          },
-        },
-      });
+        })
+        .then((session) => {
+          // The SDK may finish opening after a timeout or cancellation.
+          if (this.closed || this.failed) session.close();
+          return session;
+        });
+      this.session = await Promise.race([
+        connection,
+        setupComplete.then(() => connection),
+      ]);
 
       if (this.closed || this.failed) {
+        clearTimeout(setupTimer);
         this.session.close();
         this.session = null;
         this.cleanupAudio();
         return;
       }
 
+      await setupComplete;
+      clearTimeout(setupTimer);
+      if (this.closed || this.failed) return;
       await this.startMicrophonePipeline();
-
-      // Trigger initial spoken greeting from the receptionist
-      this.sendTextMessage(
-        'A caller just connected to the Aprirose Trading Limited voice receptionist line. Remember to pronounce Aprirose clearly as "Ap-ree-rose" (three syllables: Ap-ree-rose, never Aprose). Greet them warmly in 2 sentences and ask how you can help them today.',
+      if (this.closed || this.failed) return;
+      this.ready = true;
+      this.callbacks.onStatusChange(
+        "connected",
+        "Connected. How can we help you?",
       );
+      if (this.pendingText.length) {
+        this.sendTextMessage(this.pendingText.splice(0).join("\n"));
+      } else {
+        this.sendTextMessage(
+          'Greet the caller with exactly: "Welcome to Ap-ree-rose Trading Limited. How can I help you?"',
+        );
+      }
       return;
     } catch (err) {
       lastError = err;
     }
 
-    this.cleanupAudio();
-    if (!this.closed)
-      this.callbacks.onStatusChange(
-        "error",
-        "We couldn’t connect your call. Please try again shortly.",
-      );
+    clearTimeout(setupTimer);
+    this.failConnection();
     throw lastError;
   }
 
+  private failConnection() {
+    if (this.closed || this.failed) return;
+    this.failed = true;
+    this.ready = false;
+    this.rejectSetup?.(new Error("Voice connection failed"));
+    this.session?.close();
+    this.session = null;
+    this.cleanupAudio();
+    this.callbacks.onStatusChange(
+      "error",
+      "The voice connection was interrupted. Please try again.",
+    );
+  }
+
   public sendTextMessage(text: string) {
-    if (!this.session) return;
-    try {
-      this.session.sendRealtimeInput({ text });
-    } catch {
-      try {
-        this.session.sendClientContent({
-          turns: [{ role: "user", parts: [{ text }] }],
-          turnComplete: true,
-        });
-      } catch (e) {
-        console.error("Failed to send text to Live session:", e);
-      }
+    if (this.closed || this.failed || !text.trim()) return;
+    if (!this.ready || !this.session) {
+      this.pendingText.push(text);
+      return;
     }
+    // Text is a complete user turn. Realtime text waits for voice activity
+    // detection, making typed messages and the initial greeting feel delayed.
+    this.assistantHasSpoken = false;
+    this.callbacks.onAssistantTranscript("", true);
+    this.stopPlaybackQueue();
+    try {
+      this.session.sendClientContent({
+        turns: [{ role: "user", parts: [{ text }] }],
+        turnComplete: true,
+      });
+    } catch {
+      this.failConnection();
+    }
+  }
+
+  private finishUserTranscript() {
+    if (this.userTranscript)
+      this.callbacks.onUserTranscript(this.userTranscript, true);
+    this.userTranscript = "";
   }
 
   private handleServerMessage(message: any) {
     const content = message?.serverContent;
 
     if (content?.interrupted) {
+      this.assistantHasSpoken = false;
       this.stopPlaybackQueue();
+      this.skipInputFlush = true;
+      this.callbacks.onAssistantTranscript("", true);
     }
 
     if (content?.inputTranscription?.text) {
+      if (!this.userTranscript) this.assistantHasSpoken = false;
       this.userTranscript += content.inputTranscription.text;
       this.callbacks.onUserTranscript(this.userTranscript, false);
     }
 
-    if (content?.outputTranscription?.text) {
+    if (content?.inputTranscription?.finished) this.finishUserTranscript();
+
+    if (!content?.interrupted && content?.outputTranscription?.text) {
+      this.assistantHasSpoken = true;
       const normalizedTranscript = content.outputTranscription.text.replace(
         /\bAp-?ree-?rose\b/gi,
         "Aprirose",
@@ -242,17 +333,23 @@ export class GeminiLiveReceptionistClient {
       this.callbacks.onAssistantTranscript(normalizedTranscript, false);
     }
 
-    if (content?.turnComplete || content?.interrupted) {
-      if (this.userTranscript)
-        this.callbacks.onUserTranscript(this.userTranscript, true);
-      this.userTranscript = "";
+    if (content?.outputTranscription?.finished)
+      this.callbacks.onAssistantTranscript("", true);
+
+    if (content?.turnComplete) {
+      if (!this.skipInputFlush) this.finishUserTranscript();
+      this.skipInputFlush = false;
       this.callbacks.onAssistantTranscript("", true);
     }
 
-    if (content?.modelTurn?.parts) {
+    if (!content?.interrupted && content?.modelTurn?.parts) {
       for (const part of content.modelTurn.parts) {
         if (part.inlineData?.data) {
-          this.enqueueAudioChunk(part.inlineData.data);
+          this.assistantHasSpoken = true;
+          const rate =
+            Number(/rate=(\d+)/.exec(part.inlineData.mimeType || "")?.[1]) ||
+            24000;
+          this.enqueueAudioChunk(part.inlineData.data, rate);
         }
       }
     }
@@ -275,26 +372,40 @@ export class GeminiLiveReceptionistClient {
           functionResponses.push({
             name: fc.name,
             id: fc.id,
+            // A tool-only turn needs a continuation. Suppressing every tool
+            // result can leave the caller waiting forever for spoken audio.
+            scheduling: this.assistantHasSpoken
+              ? FunctionResponseScheduling.SILENT
+              : FunctionResponseScheduling.WHEN_IDLE,
             response: {
-              result: "Buyer qualification fields updated in live CRM.",
+              result:
+                "Enquiry details recorded. If you have already answered this caller turn, remain silent. Otherwise answer their request now. Do not announce this internal update.",
             },
           });
         } else if (fc.name === "update_simulated_meeting") {
-          this.callbacks.onMeetingUpdated({
-            status: args.status || "collecting",
-            date: args.date,
-            clockTime: args.clockTime,
-            amPm: args.amPm,
-            timezone: args.timezone,
-            locationLabel: args.locationLabel,
-            confirmedAt:
-              args.status === "demo_booked"
-                ? new Date().toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })
-                : undefined,
-          });
+          const update: Partial<SimulatedMeetingState> = {};
+          if (
+            ["none", "collecting", "demo_booked", "cancelled"].includes(
+              args.status,
+            )
+          )
+            update.status = args.status;
+          for (const key of [
+            "date",
+            "clockTime",
+            "amPm",
+            "timezone",
+            "locationLabel",
+          ] as const) {
+            if (typeof args[key] === "string" && args[key].trim())
+              (update as Record<string, unknown>)[key] = args[key].trim();
+          }
+          if (args.status === "demo_booked")
+            update.confirmedAt = new Date().toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            });
+          this.callbacks.onMeetingUpdated(update);
           functionResponses.push({
             name: fc.name,
             id: fc.id,
@@ -315,56 +426,93 @@ export class GeminiLiveReceptionistClient {
       }
 
       if (functionResponses.length > 0 && this.session) {
-        this.session.sendToolResponse({ functionResponses });
+        try {
+          this.session.sendToolResponse({ functionResponses });
+        } catch {
+          this.failConnection();
+        }
       }
+    }
+    if (content?.turnComplete) this.assistantHasSpoken = false;
+  }
+
+  private reportAudioLevel(input?: number, output?: number, force = false) {
+    if (input !== undefined) this.inputLevel = input;
+    if (output !== undefined) this.outputLevel = output;
+    const now = performance.now();
+    if (!force && now - this.lastLevelAt < 80) return;
+    this.lastLevelAt = now;
+    this.callbacks.onAudioLevel(
+      this.inputLevel,
+      this.speakerEnabled ? this.outputLevel : 0,
+    );
+  }
+
+  private sendAudio(pcm: ArrayBuffer, level: number, rate = 16000) {
+    if (this.closed || this.isMuted || !this.ready || !this.session) return;
+    this.reportAudioLevel(level);
+    try {
+      this.session.sendRealtimeInput({
+        audio: {
+          data: arrayBufferToBase64(pcm),
+          mimeType: `audio/pcm;rate=${rate}`,
+        },
+      });
+    } catch {
+      this.failConnection();
     }
   }
 
   private async startMicrophonePipeline() {
-    if (!this.mediaStream) return;
-
-    // Use native hardware AudioContext sample rate and downsample cleanly to 16kHz PCM
-    this.inputAudioCtx = new AudioContext();
-    if (this.inputAudioCtx.state === "suspended") {
-      await this.inputAudioCtx.resume();
-    }
-    const nativeRate = this.inputAudioCtx.sampleRate;
-    const source = this.inputAudioCtx.createMediaStreamSource(this.mediaStream);
-    this.processorNode = this.inputAudioCtx.createScriptProcessor(4096, 1, 1);
-
-    this.processorNode.onaudioprocess = (event) => {
-      if (this.isMuted || !this.session) {
-        this.callbacks.onAudioLevel(0, 0);
-        return;
-      }
-      const inputData = event.inputBuffer.getChannelData(0);
-      let sum = 0;
-      for (let i = 0; i < inputData.length; i++) {
-        sum += inputData[i] * inputData[i];
-      }
-      const rms = Math.min(1, Math.sqrt(sum / inputData.length) * 4);
-      this.callbacks.onAudioLevel(rms, 0);
-
-      const pcm16kBuffer = downsampleTo16kPCM(inputData, nativeRate);
-      const base64Audio = arrayBufferToBase64(pcm16kBuffer);
-
+    if (!this.mediaStream || this.closed) return;
+    const context = new AudioContext({
+      sampleRate: 16000,
+      latencyHint: "interactive",
+    });
+    this.inputAudioCtx = context;
+    await context.resume();
+    if (this.closed || this.failed) return;
+    this.inputSource = context.createMediaStreamSource(this.mediaStream);
+    this.inputSink = context.createGain();
+    this.inputSink.gain.value = 0;
+    this.inputSink.connect(context.destination);
+    if (context.audioWorklet) {
       try {
-        this.session.sendRealtimeInput({
-          audio: {
-            data: base64Audio,
-            mimeType: "audio/pcm;rate=16000",
-          },
-        });
+        await context.audioWorklet.addModule("/audio/pcm-capture.worklet.js");
+        if (this.closed || this.failed) return;
+        const processor = new AudioWorkletNode(context, "pcm-capture");
+        processor.onprocessorerror = () => this.failConnection();
+        processor.port.onmessage = ({
+          data,
+        }: MessageEvent<{ pcm: ArrayBuffer; level: number }>) => {
+          this.sendAudio(data.pcm, data.level, context.sampleRate);
+        };
+        this.processorNode = processor;
       } catch {
-        // Ignore transient send errors on close
+        // Older browsers retain a smaller-buffer compatibility path.
       }
-    };
-
-    source.connect(this.processorNode);
-    this.processorNode.connect(this.inputAudioCtx.destination);
+    }
+    if (this.closed || this.failed) return;
+    if (!this.processorNode) {
+      const processor = context.createScriptProcessor(1024, 1, 1);
+      processor.onaudioprocess = (event) => {
+        const input = event.inputBuffer.getChannelData(0);
+        const level = Math.min(
+          1,
+          Math.sqrt(
+            input.reduce((sum, sample) => sum + sample * sample, 0) /
+              input.length,
+          ) * 4,
+        );
+        this.sendAudio(downsampleTo16kPCM(input, context.sampleRate), level);
+      };
+      this.processorNode = processor;
+    }
+    this.inputSource.connect(this.processorNode);
+    this.processorNode.connect(this.inputSink);
   }
 
-  private enqueueAudioChunk(base64Pcm24k: string) {
+  private enqueueAudioChunk(base64Pcm24k: string, sampleRate = 24000) {
     if (!this.outputAudioCtx) return;
     const int16 = base64ToInt16Array(base64Pcm24k);
     const float32 = new Float32Array(int16.length);
@@ -377,12 +525,12 @@ export class GeminiLiveReceptionistClient {
       1,
       Math.sqrt(sum / Math.max(1, float32.length)) * 3.5,
     );
-    this.callbacks.onAudioLevel(0, outLevel);
+    this.reportAudioLevel(undefined, outLevel);
 
     const audioBuffer = this.outputAudioCtx.createBuffer(
       1,
       float32.length,
-      24000,
+      sampleRate,
     );
     audioBuffer.copyToChannel(float32, 0);
 
@@ -398,6 +546,7 @@ export class GeminiLiveReceptionistClient {
 
     sourceNode.onended = () => {
       this.activeSources = this.activeSources.filter((s) => s !== sourceNode);
+      if (!this.activeSources.length) this.reportAudioLevel(undefined, 0, true);
     };
   }
 
@@ -410,17 +559,30 @@ export class GeminiLiveReceptionistClient {
       }
     }
     this.activeSources = [];
+    this.reportAudioLevel(undefined, 0, true);
     if (this.outputAudioCtx) {
       this.nextPlayTime = this.outputAudioCtx.currentTime;
     }
   }
 
   private cleanupAudio() {
+    this.inputLevel = 0;
     this.stopPlaybackQueue();
     if (this.processorNode) {
+      if ("port" in this.processorNode) {
+        this.processorNode.onprocessorerror = null;
+        this.processorNode.port.onmessage = null;
+        this.processorNode.port.close();
+      } else {
+        this.processorNode.onaudioprocess = null;
+      }
       this.processorNode.disconnect();
       this.processorNode = null;
     }
+    this.inputSource?.disconnect();
+    this.inputSource = null;
+    this.inputSink?.disconnect();
+    this.inputSink = null;
     if (this.inputAudioCtx) {
       this.inputAudioCtx.close().catch(() => {});
       this.inputAudioCtx = null;
@@ -438,6 +600,10 @@ export class GeminiLiveReceptionistClient {
 
   public disconnect() {
     this.closed = true;
+    this.ready = false;
+    this.pendingText = [];
+    this.abortController.abort();
+    this.rejectSetup?.(new Error("Call cancelled"));
     if (this.session) {
       try {
         this.session.close();
