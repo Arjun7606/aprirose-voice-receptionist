@@ -7,7 +7,10 @@ import {
   type FunctionDeclaration,
   type LiveConnectConfig,
 } from "@google/genai";
-import { buildVoiceReceptionistSystemPrompt } from "../src/data/apriroseKnowledge";
+import {
+  buildVoiceReceptionistSystemPrompt,
+  type VoicePersonaOption,
+} from "../src/data/apriroseKnowledge";
 
 const updateBuyerQualificationTool: FunctionDeclaration = {
   name: "update_buyer_qualification",
@@ -176,11 +179,11 @@ const requestHumanHandoffTool: FunctionDeclaration = {
   },
 };
 
-export function liveConfig(voice: string): LiveConnectConfig {
+export function liveConfig(voice: string, persona?: VoicePersonaOption): LiveConnectConfig {
   return {
     responseModalities: [Modality.AUDIO],
     systemInstruction: {
-      parts: [{ text: buildVoiceReceptionistSystemPrompt() }],
+      parts: [{ text: buildVoiceReceptionistSystemPrompt(persona) }],
     },
     speechConfig: {
       voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },

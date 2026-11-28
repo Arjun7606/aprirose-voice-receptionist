@@ -30,6 +30,13 @@ export interface LiveConversationSnapshot {
 
 class VoiceConnectionError extends Error {}
 
+function createAudioContext(options: AudioContextOptions) {
+  const AudioContextClass = window.AudioContext ||
+    (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioContextClass) throw new Error("Audio is unavailable in this browser.");
+  return new AudioContextClass(options);
+}
+
 function downsampleTo16kPCM(
   float32Array: Float32Array,
   inputSampleRate: number,
@@ -76,6 +83,55 @@ function base64ToInt16Array(base64: string): Int16Array {
   return new Int16Array(bytes.buffer);
 }
 
+export function normalizeTranscriptText(raw: string): string {
+  if (!raw) return '';
+  let text = raw
+    // Remove ASR noise markers
+    .replace(/<(?:noise|unk|silence|music|laughter)>|\[(?:noise|inaudible|music|silence)\]/gi, ' ')
+    // Strip stray non-Latin scripts if the multilingual ASR sidecar hallucinates on background noise
+    .replace(/[^\x20-\x7E\u00A0-\u024F\u2010-\u2027\u2030-\u205E£€]/g, ' ')
+    // Normalize Aprirose phonetic variants
+    .replace(
+      /\b(?:ap-?ree[\s-]*rose|apri[\s-]*rose|aprose|apree\s*rows?|every\s*rose|upper\s*rose|april\s*rose|apricot\s*rose|apreerose)\b/gi,
+      'Aprirose'
+    )
+    // Normalize B2B polymer, chemical, port & Incoterm homophones
+    .replace(/\b(?:pp|p\.?\s*p\.?)\s*(?:raffia|rafia|raphia|mafia)\b/gi, 'PP Raffia')
+    .replace(/\b(?:h\s*d\s*p\s*e)\b/gi, 'HDPE')
+    .replace(/\b(?:l\s*l\s*d\s*p\s*e)\b/gi, 'LLDPE')
+    .replace(/\b(?:m\s*l\s*l\s*d\s*p\s*e)\b/gi, 'mLLDPE')
+    .replace(/\b(?:l\s*d\s*p\s*e)\b/gi, 'LDPE')
+    .replace(/\b(?:p\s*p\s*h)\b/gi, 'PPH')
+    .replace(/\b(?:p\s*p\s*c\s*p)\b/gi, 'PPCP')
+    .replace(/\b(?:p\s*p\s*r)\b/gi, 'PPR')
+    .replace(/\b(?:p\s*v\s*c)\b/gi, 'PVC')
+    .replace(/\b(?:p\s*e\s*t)\s+resin\b/gi, 'PET Resin')
+    .replace(/\b(?:m\s*f\s*i)\b/gi, 'MFI')
+    .replace(/\b(?:t\s*d\s*i)\b/gi, 'TDI')
+    .replace(/\b(?:c\s*i\s*f)\b/gi, 'CIF')
+    .replace(/\b(?:c\s*f\s*r)\b/gi, 'CFR')
+    .replace(/\b(?:f\s*o\s*b)\b/gi, 'FOB')
+    .replace(/\b(?:f\s*c\s*l)\b/gi, 'FCL')
+    .replace(/\b(?:l\s*\/\s*c)\b/gi, 'LC')
+    .replace(/\b(?:t\s*\/\s*t)\b/gi, 'T/T')
+    .replace(/\b(?:tama\s*tave|tamatav)\b/gi, 'Tamatave')
+    .replace(/\b(?:mom\s*basa)\b/gi, 'Mombasa')
+    .replace(/\b(?:nava\s*sheva|nhava\s*shiva)\b/gi, 'Nhava Sheva')
+    .replace(/\b(?:chitta\s*gong)\b/gi, 'Chittagong')
+    .replace(/\b(?:sino\s*pec)\b/gi, 'Sinopec')
+    .replace(/\b(?:boro\s*uge|borouj)\b/gi, 'Borouge')
+    .replace(/\b(?:jin\s*neng)\b/gi, 'Jinneng')
+    // Clean spacing around punctuation
+    .replace(/\s+([,.;:?!])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (text.length > 0) {
+    text = text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  return text;
+}
+
 export class GeminiLiveReceptionistClient {
   private session: any = null;
   private inputAudioCtx: AudioContext | null = null;
@@ -102,6 +158,7 @@ export class GeminiLiveReceptionistClient {
   private speakerEnabled = true;
   private outputGain: GainNode | null = null;
   private userTranscript = "";
+  private assistantTranscript = "";
 
   constructor(callbacks: LiveSessionCallbacks) {
     this.callbacks = callbacks;
@@ -129,7 +186,10 @@ export class GeminiLiveReceptionistClient {
     if (this.outputGain) this.outputGain.gain.value = enabled ? 1 : 0;
   }
 
-  public async connect(context?: LiveConversationSnapshot) {
+  public async connect(
+    context?: LiveConversationSnapshot,
+    persona?: { id: string; receptionistName: string; accentSummary: string },
+  ) {
     let lastError: unknown;
     let setupTimer: ReturnType<typeof setTimeout> | undefined;
     let resolveSetup: () => void = () => {};
@@ -147,6 +207,15 @@ export class GeminiLiveReceptionistClient {
         "connecting",
         "Requesting microphone access...",
       );
+      // Start playback audio during the tap gesture so iOS can unlock it.
+      this.outputAudioCtx = createAudioContext({
+        sampleRate: 24000,
+        latencyHint: "interactive",
+      });
+      this.outputGain = this.outputAudioCtx.createGain();
+      this.outputGain.gain.value = this.speakerEnabled ? 1 : 0;
+      this.outputGain.connect(this.outputAudioCtx.destination);
+      void this.outputAudioCtx.resume().catch(() => {});
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
@@ -159,7 +228,12 @@ export class GeminiLiveReceptionistClient {
         this.cleanupAudio();
         return;
       }
-    } catch (micErr: any) {
+      if (this.isMuted) {
+        this.mediaStream.getAudioTracks().forEach((track) => { track.enabled = false; });
+      }
+    } catch (micErr) {
+      this.cleanupAudio();
+      if (this.closed) return;
       this.callbacks.onStatusChange(
         "error",
         "Please allow microphone access, or type your message below.",
@@ -169,7 +243,10 @@ export class GeminiLiveReceptionistClient {
 
     try {
       this.callbacks.onStatusChange("connecting", "Connecting your call…");
-      const response = await fetch("/api/voice/session", {
+      const path = persona
+        ? "/api/voice/session?" + new URLSearchParams({ persona: persona.id })
+        : "/api/voice/session";
+      const response = await fetch(path, {
         method: "POST",
         signal: AbortSignal.any([
           this.abortController.signal,
@@ -197,14 +274,6 @@ export class GeminiLiveReceptionistClient {
       });
       const modelName = session.model;
       const config = { responseModalities: [Modality.AUDIO] };
-      this.outputAudioCtx = new AudioContext({
-        sampleRate: 24000,
-        latencyHint: "interactive",
-      });
-      this.outputGain = this.outputAudioCtx.createGain();
-      this.outputGain.gain.value = this.speakerEnabled ? 1 : 0;
-      this.outputGain.connect(this.outputAudioCtx.destination);
-      await this.outputAudioCtx.resume();
       setupTimer = setTimeout(
         () =>
           this.rejectSetup?.(
@@ -273,7 +342,9 @@ export class GeminiLiveReceptionistClient {
       if (context) this.restoreConversation(context);
       this.callbacks.onStatusChange(
         "connected",
-        "Connected. How can we help you?",
+        persona
+          ? `Live Voice Active · ${persona.receptionistName} (${persona.accentSummary})`
+          : "Connected. How can we help you?",
       );
       if (this.pendingText.length) {
         this.sendTextMessage(this.pendingText.splice(0).join("\n"));
@@ -281,7 +352,7 @@ export class GeminiLiveReceptionistClient {
         this.sendTextMessage(
           context
             ? "The same caller has rejoined. Briefly welcome them back and continue from their saved enquiry. Do not ask for details already provided."
-            : 'Greet the caller with exactly: "Welcome to Ap-ree-rose Trading Limited. How can I help you?"',
+            : `Introduce yourself as ${persona?.receptionistName ?? "Sophie"} from Apree-rose Trading Limited and ask how you can help today.`,
         );
       }
       return;
@@ -336,7 +407,8 @@ export class GeminiLiveReceptionistClient {
     // Text is a complete user turn. Realtime text waits for voice activity
     // detection, making typed messages and the initial greeting feel delayed.
     this.assistantHasSpoken = false;
-    this.callbacks.onAssistantTranscript("", true);
+    if (this.assistantTranscript) this.finishAssistantTranscript();
+    else this.callbacks.onAssistantTranscript("", true);
     this.stopPlaybackQueue();
     try {
       this.session.sendClientContent({
@@ -349,9 +421,15 @@ export class GeminiLiveReceptionistClient {
   }
 
   private finishUserTranscript() {
-    if (this.userTranscript)
-      this.callbacks.onUserTranscript(this.userTranscript, true);
+    const text = normalizeTranscriptText(this.userTranscript);
     this.userTranscript = "";
+    if (text) this.callbacks.onUserTranscript(text, true);
+  }
+
+  private finishAssistantTranscript() {
+    const text = normalizeTranscriptText(this.assistantTranscript);
+    this.assistantTranscript = "";
+    if (text) this.callbacks.onAssistantTranscript(text, true);
   }
 
   private handleServerMessage(message: any) {
@@ -361,36 +439,38 @@ export class GeminiLiveReceptionistClient {
       this.assistantHasSpoken = false;
       this.stopPlaybackQueue();
       this.skipInputFlush = true;
-      this.callbacks.onAssistantTranscript("", true);
+      this.finishAssistantTranscript();
     }
 
     if (content?.inputTranscription?.text) {
       if (!this.userTranscript) this.assistantHasSpoken = false;
+      this.finishAssistantTranscript();
       this.userTranscript += content.inputTranscription.text;
-      this.callbacks.onUserTranscript(this.userTranscript, false);
+      const text = normalizeTranscriptText(this.userTranscript);
+      if (text) this.callbacks.onUserTranscript(text, false);
     }
 
     if (content?.inputTranscription?.finished) this.finishUserTranscript();
 
     if (!content?.interrupted && content?.outputTranscription?.text) {
       this.assistantHasSpoken = true;
-      const normalizedTranscript = content.outputTranscription.text.replace(
-        /\bAp-?ree-?rose\b/gi,
-        "Aprirose",
-      );
-      this.callbacks.onAssistantTranscript(normalizedTranscript, false);
+      this.finishUserTranscript();
+      this.assistantTranscript += content.outputTranscription.text;
+      const text = normalizeTranscriptText(this.assistantTranscript);
+      if (text) this.callbacks.onAssistantTranscript(text, false);
     }
 
     if (content?.outputTranscription?.finished)
-      this.callbacks.onAssistantTranscript("", true);
+      this.finishAssistantTranscript();
 
     if (content?.turnComplete) {
       if (!this.skipInputFlush) this.finishUserTranscript();
       this.skipInputFlush = false;
-      this.callbacks.onAssistantTranscript("", true);
+      this.finishAssistantTranscript();
     }
 
     if (!content?.interrupted && content?.modelTurn?.parts) {
+      this.finishUserTranscript();
       for (const part of content.modelTurn.parts) {
         if (part.inlineData?.data) {
           this.assistantHasSpoken = true;
@@ -513,7 +593,7 @@ export class GeminiLiveReceptionistClient {
 
   private async startMicrophonePipeline() {
     if (!this.mediaStream || this.closed) return;
-    const context = new AudioContext({
+    const context = createAudioContext({
       sampleRate: 16000,
       latencyHint: "interactive",
     });

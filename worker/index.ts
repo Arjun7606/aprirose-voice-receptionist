@@ -1,4 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
+import { VOICE_PERSONA_OPTIONS } from "../src/data/apriroseKnowledge";
 import { handleCrm } from "./crm";
 import { liveConfig } from "./live-config";
 import { handleRetellWebhook } from "./retell-webhook";
@@ -43,6 +44,10 @@ export async function handleRequest(
     ) {
       return json({ error: "Request not allowed" }, 403);
     }
+    const personaId = url.searchParams.get("persona");
+    const persona = VOICE_PERSONA_OPTIONS.find(({ id }) => id === personaId);
+    if (personaId !== null && !persona)
+      return json({ error: "Unknown voice persona" }, 400);
     if (!env.GEMINI_API_KEY?.trim())
       return json(
         {
@@ -72,7 +77,7 @@ export async function handleRequest(
           expireTime: new Date(Date.now() + 15 * 60_000).toISOString(),
           liveConnectConstraints: {
             model: env.GEMINI_MODEL,
-            config: liveConfig(env.GEMINI_VOICE),
+            config: liveConfig(persona?.prebuiltVoice ?? env.GEMINI_VOICE, persona),
           },
         },
       });

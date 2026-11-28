@@ -84,7 +84,7 @@ test("finished input updates qualification without waiting for the assistant to 
       inputTranscription: { text: "of PP raffia", finished: true },
     },
   });
-  assert.deepEqual(f.users.at(-1), ["100 MT of PP raffia", true]);
+  assert.deepEqual(f.users.at(-1), ["100 MT of PP Raffia", true]);
   f.receive({ serverContent: { turnComplete: true } });
   assert.equal(f.users.filter(([, final]) => final).length, 1);
 });
@@ -107,8 +107,19 @@ test("barge-in discards old audio and keeps the new caller utterance intact", ()
       inputTranscription: { text: "PP raffia", finished: true },
     },
   });
-  assert.deepEqual(f.users.at(-1), ["I need PP raffia", true]);
+  assert.deepEqual(f.users.at(-1), ["I need PP Raffia", true]);
 });
+test("assistant transcript fragments accumulate and normalize as one turn", () => {
+  const f = fixture();
+  f.receive({ serverContent: { outputTranscription: { text: "Ap-ree" } } });
+  f.receive({
+    serverContent: { outputTranscription: { text: "-rose supplies p p rafia", finished: true } },
+  });
+  f.receive({ serverContent: { turnComplete: true } });
+  assert.deepEqual(f.assistants.at(-1), ["Aprirose supplies PP Raffia", true]);
+  assert.equal(f.assistants.filter(([, final]) => final).length, 1);
+});
+
 test("enquiry capture responds silently rather than starting an extra spoken turn", () => {
   const f = fixture();
   f.receive({

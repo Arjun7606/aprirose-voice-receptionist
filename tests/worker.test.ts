@@ -77,7 +77,7 @@ test("session credentials are single-use, short-lived and locked to server-owned
     assert.ok(Date.parse(body.newSessionExpireTime) - Date.now() <= 60_000);
     assert.ok(Date.parse(body.expireTime) - Date.now() <= 15 * 60_000);
     assert.match(JSON.stringify(body), /gemini-3.8-live/);
-    assert.match(JSON.stringify(body), /Aprirose/);
+    assert.match(JSON.stringify(body), /Apree-rose Trading Limited/);
     assert.match(JSON.stringify(body), /update_buyer_qualification/);
     assert.match(JSON.stringify(body), /NON_BLOCKING/);
     assert.match(JSON.stringify(body), /silenceDurationMs/);
@@ -103,6 +103,36 @@ test("session credentials are single-use, short-lived and locked to server-owned
     model: "gemini-3.8-live",
   });
 });
+test("the selected allowlisted persona is locked to the short-lived session", async () => {
+  let calls = 0;
+  globalThis.fetch = async (_input, init) => {
+    calls++;
+    const body = JSON.parse(String(init?.body));
+    const setup = body.bidiGenerateContentSetup;
+    assert.equal(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName, "Kore");
+    assert.match(setup.systemInstruction.parts[0].text, /Charlotte/);
+    return Response.json({ name: "auth_tokens/persona-test" });
+  };
+
+  const invalid = await handleRequest(
+    request("/api/voice/session?persona=unknown", "POST"),
+    bindings(),
+  );
+  assert.equal(invalid.status, 400);
+  assert.equal(calls, 0);
+
+  const response = await handleRequest(
+    request("/api/voice/session?persona=uk_kore", "POST"),
+    bindings(),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    token: "auth_tokens/persona-test",
+    model: "gemini-3.8-live",
+  });
+  assert.equal(calls, 1);
+});
+
 test("provider errors never disclose authentication data", async () => {
   globalThis.fetch = async () => {
     throw new Error(`Provider error with ${secret}`);
