@@ -1,2 +1,4 @@
-# Copy to .dev.vars for local Gemini testing. Never commit the real value.
+# Copy to .dev.vars for local testing. Keep real secrets out of Git.
 GEMINI_API_KEY=
+RETELL_API_KEY=replace-with-a-local-test-key
+CRM_PASSWORD=replace-with-a-local-crm-password

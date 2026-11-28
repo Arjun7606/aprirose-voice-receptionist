@@ -11,7 +11,10 @@
     "deploy": "npm run build && wrangler deploy",
     "cf:types": "wrangler types",
     "check:worker": "tsc -p tsconfig.worker.json",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "crm:migrate:local": "wrangler d1 migrations apply aprirose-crm --local",
+    "crm:migrate:remote": "wrangler d1 migrations apply aprirose-crm --remote",
+    "crm:test-webhook": "node scripts/send-test-webhook.mjs"
   },
   "dependencies": {
     "@google/genai": "^1.42.0",

@@ -1,7 +1,13 @@
 import { GoogleGenAI } from "@google/genai";
+import { handleCrm } from "./crm";
 import { liveConfig } from "./live-config";
+import { handleRetellWebhook } from "./retell-webhook";
 
-type Bindings = Env & { GEMINI_API_KEY?: string };
+type Bindings = Env & {
+  GEMINI_API_KEY?: string;
+  RETELL_API_KEY?: string;
+  CRM_PASSWORD?: string;
+};
 
 const json = (
   body: unknown,
@@ -80,6 +86,16 @@ export async function handleRequest(
         502,
       );
     }
+  }
+  if (url.pathname === "/api/retell/webhook")
+    return handleRetellWebhook(request, env.DB, env.RETELL_API_KEY);
+  if (
+    url.pathname === "/crm" ||
+    url.pathname.startsWith("/crm/") ||
+    url.pathname === "/api/crm" ||
+    url.pathname.startsWith("/api/crm/")
+  ) {
+    return handleCrm(request, url, env.DB, env.CRM_PASSWORD);
   }
   if (url.pathname.startsWith("/api/"))
     return json({ error: "Not found" }, 404);
