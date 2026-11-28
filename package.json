@@ -6,7 +6,15 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dev:worker": "wrangler dev --port 8787",
+    "deploy": "npm run build && wrangler deploy",
+    "cf:types": "wrangler types",
+    "check:worker": "tsc -p tsconfig.worker.json",
+    "test": "tsx --test tests/*.test.ts",
+    "crm:migrate:local": "wrangler d1 migrations apply aprirose-crm --local",
+    "crm:migrate:remote": "wrangler d1 migrations apply aprirose-crm --remote",
+    "crm:test-webhook": "node scripts/send-test-webhook.mjs"
   },
   "dependencies": {
     "@google/genai": "^1.42.0",
@@ -20,7 +28,9 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
     "tailwindcss": "^4.2.2",
+    "tsx": "^4.23.15",
     "typescript": "^6.0.2",
-    "vite": "^8.0.3"
+    "vite": "^8.0.3",
+    "wrangler": "^4.158.0"
   }
 }

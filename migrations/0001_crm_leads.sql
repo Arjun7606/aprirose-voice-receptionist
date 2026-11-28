@@ -1,0 +1,43 @@
+CREATE TABLE leads (
+  call_id TEXT PRIMARY KEY NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  call_started_at TEXT,
+  call_ended_at TEXT,
+  duration_sec INTEGER,
+  from_number TEXT,
+  to_number TEXT,
+  direction TEXT,
+  agent_id TEXT,
+  disconnection_reason TEXT,
+  call_summary TEXT,
+  user_sentiment TEXT,
+  call_successful INTEGER CHECK (call_successful IN (0, 1)),
+  company_name TEXT,
+  country TEXT,
+  product TEXT,
+  application TEXT,
+  order_quantity TEXT,
+  monthly_volume TEXT,
+  destination TEXT,
+  payment_terms TEXT,
+  contact_name TEXT,
+  contact_email TEXT,
+  contact_phone TEXT,
+  callback_request TEXT,
+  caller_type TEXT,
+  business_type TEXT,
+  shipping_term TEXT,
+  follow_up_needed INTEGER CHECK (follow_up_needed IN (0, 1)),
+  urgent INTEGER CHECK (urgent IN (0, 1)),
+  transcript TEXT,
+  recording_url TEXT,
+  raw_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'New'
+    CHECK (status IN ('New', 'Contacted', 'Quoted', 'Won', 'Lost', 'Spam')),
+  notes TEXT,
+  assigned_office TEXT
+);
+
+CREATE INDEX leads_created_at_idx ON leads (created_at);
+CREATE INDEX leads_status_idx ON leads (status);

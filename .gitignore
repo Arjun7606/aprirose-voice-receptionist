@@ -6,5 +6,10 @@ dist-ssr
 .env.*
 .DS_Store
 *.log
+
 .dev.vars
+.dev.vars.*
+!.dev.vars.example
 .wrangler/
+playwright-results/
+*.tsbuildinfo

@@ -70,8 +70,6 @@ const QUICK_TOPICS = [
 ];
 
 export default function App() {
-  const geminiApiKey = (import.meta as any).env?.VITE_GEMINI_API_KEY || '';
-  const geminiModel = 'gemini-3.8-live';
   const [geminiVoice, setGeminiVoice] = useState<string>('uk_aoede');
   const activePersona =
     VOICE_PERSONA_OPTIONS.find((p) => p.id === geminiVoice) || VOICE_PERSONA_OPTIONS[0];
@@ -108,6 +106,12 @@ export default function App() {
   const buyerFactsRef = useRef<BuyerFacts>(buyerFacts);
   const meetingStateRef = useRef<SimulatedMeetingState>(meetingState);
   const humanPausedRef = useRef<boolean>(humanPaused);
+
+  useEffect(() => () => {
+    const client = liveClientRef.current;
+    liveClientRef.current = null;
+    client?.disconnect();
+  }, []);
 
   useEffect(() => {
     buyerFactsRef.current = buyerFacts;
@@ -148,19 +152,37 @@ export default function App() {
     } else if (result.humanHandoffResumed) {
       setHumanPaused(false);
     }
+    return result;
   };
 
-  const startLiveCall = async (overrideKey?: string, overrideVoiceId?: string) => {
-    const keyToUse = (overrideKey ?? geminiApiKey).trim();
-    const voiceToUse = overrideVoiceId ?? geminiVoice;
+  const disconnectLiveCall = () => {
+    const client = liveClientRef.current;
+    liveClientRef.current = null;
+    client?.disconnect();
+  };
+
+  const startLiveCall = async (voiceId = geminiVoice) => {
+    disconnectLiveCall();
+    const persona = VOICE_PERSONA_OPTIONS.find(({ id }) => id === voiceId) ?? activePersona;
+    const recentTurns = transcript.filter((turn) => !turn.id.startsWith('welcome')).slice(-8)
+      .map(({ role, text }) => ({ role, text }));
+    const context = recentTurns.length
+      ? { buyerFacts, meeting: meetingState, humanPaused, recentTurns }
+      : undefined;
 
     const client = new GeminiLiveReceptionistClient({
       onStatusChange: (status, detail) => {
+        if (liveClientRef.current !== client) return;
+        if (status === 'disconnected' || status === 'error') {
+          liveClientRef.current = null;
+          setAudioLevels({ input: 0, output: 0 });
+        }
         setCallStatus(status);
         if (detail) setStatusDetail(detail);
       },
       onUserTranscript: (fullTurnText, isFinal) => {
-        if (fullTurnText.trim()) {
+        if (liveClientRef.current !== client || !fullTurnText.trim()) return;
+        if (isFinal) {
           syncCallerUtteranceToCrm(fullTurnText);
         }
         setTranscript((prev) => {
@@ -187,6 +209,7 @@ export default function App() {
         });
       },
       onAssistantTranscript: (fullTurnText, isFinal) => {
+        if (liveClientRef.current !== client || !fullTurnText.trim()) return;
         setTranscript((prev) => {
           const last = prev[prev.length - 1];
           if (last && last.role === 'receptionist' && last.id.startsWith('live-rec-')) {
@@ -211,33 +234,35 @@ export default function App() {
         });
       },
       onFactsUpdated: (facts) => {
+        if (liveClientRef.current !== client) return;
         setBuyerFacts((prev) => ({ ...prev, ...facts }));
       },
       onMeetingUpdated: (meeting) => {
+        if (liveClientRef.current !== client) return;
         setMeetingState((prev) => ({ ...prev, ...meeting }));
       },
       onHumanHandoff: (paused) => {
+        if (liveClientRef.current !== client) return;
         setHumanPaused(paused);
       },
       onAudioLevel: (input, output) => {
+        if (liveClientRef.current !== client) return;
         setAudioLevels({ input, output });
       },
     });
 
     liveClientRef.current = client;
     try {
-      await client.connect(keyToUse, geminiModel, voiceToUse);
+      client.setMuted(isMicMuted);
+      await client.connect(context, persona);
     } catch {
       // Handled via onStatusChange
     }
   };
 
   const handleToggleCall = async () => {
-    if (callStatus === 'connected' || callStatus === 'connecting') {
-      if (liveClientRef.current) {
-        liveClientRef.current.disconnect();
-        liveClientRef.current = null;
-      }
+    if (liveClientRef.current) {
+      disconnectLiveCall();
       setAudioLevels({ input: 0, output: 0 });
       setCallStatus('disconnected');
       setStatusDetail('Call ended');
@@ -251,7 +276,7 @@ export default function App() {
     const trimmed = text.trim();
     if (!trimmed) return;
 
-    syncCallerUtteranceToCrm(trimmed);
+    const result = syncCallerUtteranceToCrm(trimmed);
 
     const callerTurn: TranscriptTurn = {
       id: `caller-${Date.now()}`,
@@ -259,16 +284,18 @@ export default function App() {
       text: trimmed,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
-    setTranscript((prev) => [...prev, callerTurn]);
-
-    if (callStatus === 'connected' && liveClientRef.current) {
-      liveClientRef.current.sendTextMessage(trimmed);
-    } else {
-      await startLiveCall();
-      setTimeout(() => {
-        liveClientRef.current?.sendTextMessage(trimmed);
-      }, 900);
-    }
+    const client = liveClientRef.current;
+    setTranscript((prev) => {
+      const turns = [...prev, callerTurn];
+      if (client || !result?.replyText) return turns;
+      return [...turns, {
+        id: `local-reply-${Date.now()}`,
+        role: 'receptionist',
+        text: result.replyText,
+        timestamp: callerTurn.timestamp,
+      }];
+    });
+    client?.sendTextMessage(trimmed);
   };
 
   const handleToggleMicMute = () => {
@@ -280,6 +307,7 @@ export default function App() {
   };
 
   const handleResetSession = () => {
+    if (liveClientRef.current) void handleToggleCall();
     setBuyerFacts({});
     setMeetingState({ status: 'none', validationNotes: [] });
     setHumanPaused(false);
@@ -492,13 +520,7 @@ export default function App() {
                     onChange={async (e) => {
                       const nextVoiceId = e.target.value;
                       setGeminiVoice(nextVoiceId);
-                      if (callStatus === 'connected' || callStatus === 'connecting') {
-                        if (liveClientRef.current) {
-                          liveClientRef.current.disconnect();
-                          liveClientRef.current = null;
-                        }
-                        await startLiveCall(undefined, nextVoiceId);
-                      }
+                      if (liveClientRef.current) await startLiveCall(nextVoiceId);
                     }}
                     className="w-full sm:w-auto px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-lg text-base sm:text-xs font-medium bg-white/10 hover:bg-white/15 border border-white/15 text-white cursor-pointer focus:outline-none truncate"
                     title="Select British or American Female Voice Persona"
