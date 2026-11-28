@@ -16,8 +16,7 @@
     {
       "binding": "DB",
       "database_name": "aprirose-crm",
-      // Replace this placeholder with the database_id from `wrangler d1 create aprirose-crm`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "37bdc3a5-e0f3-45ef-81f4-59e8d4238db7",
     },
   ],
   "vars": { "GEMINI_MODEL": "gemini-3.8-live", "GEMINI_VOICE": "Aoede" },
